@@ -686,6 +686,8 @@ $recoveryResult = Invoke-ParallelJson -CommandArguments @(
 
 仅在脚本能证明内容符合基线时恢复。已有未知文件、HEAD 或索引变化时会拒绝，保留现场，不重新 enter 同一 ID。
 
+如果旧任务冻结了错误配置，改项目配置后 `recover` 仍会沿用旧值。确认旧任务全部进程已停止后，可用 `release --task <旧ID> --token <接续码> --park-creation --workers-stopped` 暂停创建、释放资源，已有文件会保留。再用新 ID 登记，才会读取修正后的配置。
+
 对于 `preparing`，停止任务及候选写入，使用已审查的任务 tree：
 
 ```powershell

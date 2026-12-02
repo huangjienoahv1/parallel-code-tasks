@@ -85,7 +85,7 @@ $task | Select-Object id, path, branch, baseline_head, baseline_tree, token
 python $parallelScript --repo $projectPath bundle --task $task.id --token $task.token --format text
 ~~~
 
-在图形产品里打开 `$task.path`，将 bundle 生成的自包含提示词粘贴给开发会话。它包含实际目录、协议路径、目标、基线、scope、认领、资源，以及生成时的状态、下一步和当前候选信息。接续前先用 status 核对；暂停任务 resume 后重新获取 bundle，按实际恢复状态继续。图形工具的环境需要按实际启动方式显式使用任务环境文件。
+在图形产品里打开 `$task.path`，将 bundle 生成的自包含提示词粘贴给开发会话。各工具的入口见[用开发工具打开已登记目录](.agents/skills/parallel-code-tasks/references/worktree.md#用开发工具打开已登记目录)。提示词包含目标、基线、范围、认领、资源、生成时的状态和下一步；有环境文件登记时，还会分别列出任务和当前候选的环境文件路径。图形工具需按实际启动方式加载对应文件。接续前先用 status 核对；暂停任务 resume 后重新获取 bundle。
 
 对于 CLI，包装命令会设置真实 cwd、注入任务环境、记录进程及退出码。替换为本机实际可执行入口，产品的提示参数由你或 AI 按本机使用方式添加：
 
@@ -117,7 +117,7 @@ publish 只把成果回填原目录暂存区，不生成 commit。资源继续�
 
 ### 候选合并与验证
 
-prepare 使用 Git 原生树合并识别重命名，将内容和冲突索引保留在独立候选中；补丁回填固定颜色和路径前缀，不受 `color.ui`、`diff.noprefix` 展示设置干扰。候选从任务目录复制白名单忽略文件，并生成指向候选目录的独立环境。
+prepare 使用 Git 原生树合并识别重命名，将内容和冲突索引保留在独立候选中。生成补丁时固定颜色和路径前缀。继承基线和回填候选时保留原文中的空白，包括 Markdown 硬换行所需的行尾空格，即使仓库配置了 `apply.whitespace=fix`。候选从任务目录复制白名单忽略文件，并生成指向候选目录的独立环境。
 
 在项目配置中声明 `verification.commands` 后，先停止开发服务，再验证候选：
 

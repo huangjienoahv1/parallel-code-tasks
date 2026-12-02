@@ -20,7 +20,7 @@ def provision_candidate(task, candidate, git):
     copied = []
     for relative in task.get("_profile", DEFAULT_CONFIG)["copy_files"]:
         original, destination = safe_path(source, relative), safe_path(target, relative)
-        if any(git(path, "ls-files", "--error-unmatch", "--", relative, check=False).returncode == 0
+        if any(git(path, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", relative, check=False).returncode == 0
                for path in (source, target)):
             continue
         require(original.is_file(), f"任务白名单文件不存在：{relative}")
@@ -59,7 +59,7 @@ def candidate_inputs(task, candidate, tree, git):
         relative = copied["path"]
         path = safe_path(candidate["path"], relative)
         require(path.is_file(), f"候选白名单文件缺失：{relative}")
-        require(git(candidate["path"], "ls-files", "--error-unmatch", "--", relative, check=False).returncode != 0
+        require(git(candidate["path"], "--literal-pathspecs", "ls-files", "--error-unmatch", "--", relative, check=False).returncode != 0
                 and git(candidate["path"], "check-ignore", "--quiet", "--", relative, check=False).returncode == 0,
                 f"候选白名单文件跟踪/忽略状态改变，请重新 prepare：{relative}")
         files.append({"path": relative, "sha256": digest(path.read_bytes())})
@@ -90,6 +90,8 @@ def run_commands(task, candidate, record, env, save):
                                            stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT)
             except OSError as error:
                 step["failure_kind"] = type(error).__name__
+                message = f"无法启动 {step['program']}：{step['failure_kind']}（errno={error.errno}）：{error.strerror}\n"
+                stream.write(message.encode("utf-8", "replace"))
                 return 1
             try:
                 record.update(pid=process.pid, host=socket.gethostname(), start=process_identity(process.pid)["start"])

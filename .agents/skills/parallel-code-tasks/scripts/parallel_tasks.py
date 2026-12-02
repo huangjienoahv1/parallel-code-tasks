@@ -24,6 +24,8 @@ STATE_VERSION = 2
 PROTOCOL_VERSION = 4
 STATE_DIRECTORY = "parallel-code-tasks"
 RESOURCE_TYPES = {"port", "db", "redis", "docker", "path"}
+# 已审查的树允许包含有意义的行尾空格，如 Markdown 硬换行。
+APPLY_TO_INDEX = ("apply", "--index", "--whitespace=warn")
 ACTION = "update"
 ACTION_TASK = None
 
@@ -332,7 +334,8 @@ def refresh_source(state, common, directory):
     source = state["source"]
     if state["pending"]:
         return path, False
-    safe = clean(path) or (observed["tree"] == source["tree"] and observed["staged"])
+    head_tree = git_text(path, "rev-parse", f"{observed['head']}^{{tree}}")
+    safe = observed["staged"] and observed["tree"] in {head_tree, source["tree"]}
     if safe:
         source.update(head=observed["head"], tree=observed["tree"])
         pin(path, "published", source["tree"])
@@ -376,8 +379,8 @@ def seed_worktree(path, head, tree):
     committed_tree = git_text(path, "rev-parse", f"{head}^{{tree}}")
     if committed_tree != tree:
         changes = patch(path, committed_tree, tree)
-        git(path, "apply", "--check", "--index", data=changes)
-        git(path, "apply", "--index", data=changes)
+        git(path, *APPLY_TO_INDEX, "--check", data=changes)
+        git(path, *APPLY_TO_INDEX, data=changes)
 
 
 def frozen(task, common, directory):
@@ -412,19 +415,30 @@ def public(value):
     return value
 
 
+def ignored_copy_source(source, relative):
+    """跟踪文件使用基线；白名单中的其他源必须是已忽略的普通文件。"""
+    original = safe_path(source, relative)
+    require(not original.is_dir(), f"白名单需要具体文件，不能是目录：{relative}")
+    if git(source, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", relative, check=False).returncode == 0:
+        return None
+    require(original.is_file(), f"白名单文件不存在或不是文件：{relative}")
+    require(git(source, "check-ignore", "--quiet", "--", relative, check=False).returncode == 0,
+            f"白名单复制仅允许源目录忽略的文件：{relative}")
+    return original
+
+
 def provision(task):
     """仅复制白名单忽略文件，不复制未知源码；环境写在任务目录之外。"""
     source, target = Path(task["source_path"]), Path(task["path"])
     copied = []
     for relative in task["_profile"]["copy_files"]:
-        original, destination = safe_path(source, relative), safe_path(target, relative)
-        if git(source, "ls-files", "--error-unmatch", "--", relative, check=False).returncode == 0:
+        original = ignored_copy_source(source, relative)
+        destination = safe_path(target, relative)
+        if original is None:
             copied.append({"path": relative, "mode": "tracked-baseline"})
             continue
-        require(original.is_file(), f"白名单文件不存在或不是文件：{relative}")
-        require(git(source, "check-ignore", "--quiet", "--", relative, check=False).returncode == 0
-                and git(target, "check-ignore", "--quiet", "--", relative, check=False).returncode == 0,
-                f"白名单复制仅允许源目录和任务目录都忽略的文件：{relative}")
+        require(git(target, "check-ignore", "--quiet", "--", relative, check=False).returncode == 0,
+                f"白名单复制仅允许任务目录忽略的文件：{relative}")
         content = original.read_bytes()
         if destination.exists():
             require(destination.is_file() and destination.read_bytes() == content,
@@ -445,6 +459,15 @@ def provision(task):
                 environment_sha256=digest(environment.read_bytes()), environment_keys=sorted(values))
 
 
+def port_available(port):
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
 def resources_for(state, profile, requested, variables):
     resources = []
     for template in [*profile["resource_templates"], *requested]:
@@ -455,16 +478,17 @@ def resources_for(state, profile, requested, variables):
                 value = resource(f"port:{port}")
                 if any(task["resources_reserved"] and value in task["resources"] for task in state["tasks"].values()):
                     continue
-                with socket.socket() as probe:
-                    try:
-                        probe.bind(("127.0.0.1", port))
-                    except OSError:
-                        continue
+                if not port_available(port):
+                    continue
                 selected = value
                 break
             require(selected, "配置端口区间没有可登记的空闲端口")
             value = selected
-        value = resource(value)
+        else:
+            value = resource(value)
+            if value.startswith("port:"):
+                port = int(value.partition(":")[2])
+                require(port_available(port), f"指定端口 {port} 无法在 127.0.0.1 绑定；释放端口或指定其他端口后再 enter")
         if value not in resources:
             resources.append(value)
     return resources
@@ -487,6 +511,8 @@ def enter(args, directory, root, common):
         source, safe = refresh_source(state, common, directory)
         known = state["source"]
         profile = load_config(source)
+        for relative in profile["copy_files"]:
+            ignored_copy_source(source, relative)
         state["ignore_case"] = git_text(source, "config", "--bool", "--get", "core.ignorecase", check=False) == "true"
         key = identity + "-" + uuid.uuid4().hex[:10]
         workspace = source.parent / (source.name + ".parallel") / key
@@ -498,9 +524,10 @@ def enter(args, directory, root, common):
             taken.extend(candidate for task in state["tasks"].values() for candidate in task["candidates"])
             require(str(supplied) not in {item["path"] for item in taken}, "目录已被分配")
             require(branch(supplied) not in {item["branch"] for item in taken}, "分支已被分配")
-            require(clean(supplied) and commit(supplied, "HEAD") == known["head"], "接入 worktree 须干净且 HEAD 等于登记基线")
             no_operation(supplied)
-            supported_checkout(supplied)
+            require(commit(supplied, "HEAD") == known["head"] and clean(supplied)
+                    and snapshot(supplied, directory) == git_text(supplied, "rev-parse", "HEAD^{tree}"),
+                    "接入 worktree 须干净且 HEAD 等于登记基线")
             info = {"path": str(supplied), "branch": branch(supplied), "managed_by": "external"}
         variables = {"task": identity, "worktree": info["path"], "source": str(source)}
         resources = resources_for(state, profile, args.resource, variables)
@@ -779,14 +806,14 @@ def publish(args, directory, root, common):
         require_verified(task, candidate, tree)
         changes = patch(source, known["tree"], tree)
         if changes:
-            git(source, "apply", "--check", "--index", data=changes)
+            git(source, *APPLY_TO_INDEX, "--check", data=changes)
         state["pending"] = {"task": task["id"], "source_head": known["head"], "before_tree": known["tree"],
                             "after_tree": tree, "started": now()}
         task.update(status=TaskStatus.PUBLISHING, revision=task["revision"] + 1)
         state["tasks"][task["id"]] = task
         write_state(directory, state)
         if changes:
-            git(source, "apply", "--index", data=changes)
+            git(source, *APPLY_TO_INDEX, data=changes)
         _, observed = observe_source(state, common, directory)
         require(observed["head"] == candidate["source_head"] and observed["tree"] == tree and observed["staged"],
                 "回填后校验失败，保留现场；执行 recover 核查")
@@ -874,7 +901,12 @@ def recover(args, directory, root, common):
 def release(args, directory, root, common):
     task = load_task(args, directory)
     no_pending_verification(task)
-    require(task["status"] not in {TaskStatus.CREATING, TaskStatus.PUBLISHING, TaskStatus.PARKED, TaskStatus.RELEASED},
+    if args.park_creation:
+        require(task["status"] == TaskStatus.CREATING, "--park-creation 仅用于 creating 任务")
+    else:
+        require(task["status"] != TaskStatus.CREATING,
+                "创建中断可先 recover；确认要暂停创建时使用 release --park-creation --workers-stopped")
+    require(task["status"] not in {TaskStatus.PUBLISHING, TaskStatus.PARKED, TaskStatus.RELEASED},
             "状态不允许释放；过渡状态先恢复")
     require(args.workers_stopped, "先停止全部写入者及服务，再 --workers-stopped")
     task["parked_from"] = task["status"]
@@ -888,11 +920,17 @@ def resume(args, directory, root, common):
     task = load_task(args, directory)
     require(task["status"] == TaskStatus.PARKED, "仅暂停的未回填任务可 resume")
     require(args.workers_stopped, "确认没有旧执行者运行，再 --workers-stopped")
-    check_worktree(task, common)
+    # 创建可能中断在 worktree 注册前；recover 会检查实际目录和基线再继续创建。
+    if task["parked_from"] != TaskStatus.CREATING:
+        check_worktree(task, common)
     with locked(directory):
         state = read_state(directory)
         reserve_resources(state, task["resources"], excluding=task["id"], exclusive=task["exclusive"],
                           ignore_case=state.get("ignore_case", False))
+        for item in task["resources"]:
+            if item.startswith("port:"):
+                port = int(item.partition(":")[2])
+                require(port_available(port), f"原登记端口 {port} 无法在 127.0.0.1 绑定；保持暂停，释放端口后再 resume")
         task.update(status=task.pop("parked_from"), resources_reserved=True, last_seen=now(), revision=task["revision"] + 1)
         state["tasks"][task["id"]] = task
         write_state(directory, state)
@@ -923,10 +961,14 @@ def bundle_data(task):
         f"统一脚本：{script}",
         "先运行 status 核对最新状态，并确认旧执行者已停止；接续包只反映生成时的状态。",
     ]
+    if task.get("environment_path"):
+        lines.append(f"任务开发环境文件：{task['environment_path']}（仅用于任务开发目录）。")
     if task_tree:
         lines.append(f"已冻结任务 tree：{task_tree}；prepare 审查参数使用任务 tree。")
     if candidate:
         lines.append(f"当前候选目录：{candidate['path']}；冲突处理和候选验证使用此目录。")
+        if candidate.get("environment_path"):
+            lines.append(f"候选环境文件：{candidate['environment_path']}（仅用于此候选）。")
         if candidate.get("tree"):
             lines.append(f"候选 tree：{candidate['tree']}；verify/publish 审查参数使用候选 tree。")
         if candidate.get("verification"):
@@ -942,7 +984,7 @@ def bundle_data(task):
                      "verify --workers-stopped --reviewed-tree <候选tree>，成功并审查后 publish；未配置时人工验证。")
     lines.extend([
         "不擅自提交、推送、部署或删除成果；资源释放按当前状态指引执行。",
-        "图形工具启动不会自动注入任务环境；读取环境文件并按实际项目启动方式使用，勿公开环境值。",
+        "图形工具不会自动注入协议环境；按实际目录使用对应的环境文件，未列出路径时不要猜测或混用。勿公开环境值。",
     ])
     return {"cwd": task["path"], "script": script, "prompt": "\n".join(lines),
             "status": status, "next_action": action, "task_tree": task_tree,
@@ -1003,7 +1045,8 @@ def launch(args, directory, root, common):
             "message": "程序退出码已记录；没有自动释放资源、提交或回填"}
 
 
-NEXT = {"creating": "doctor；停止写入后 recover --workers-stopped", "working": "guard 后开发/验证，再 ready",
+NEXT = {"creating": "doctor；停止写入后 recover --workers-stopped；需暂停创建时 release --park-creation --workers-stopped",
+        "working": "guard 后开发/验证，再 ready",
         "ready": "审查任务 tree 后 prepare", "preparing": "doctor；停止写入后 recover --workers-stopped --reviewed-tree <任务tree>",
         "conflict": "在候选解决并暂存；inspect、审查后 resolve", "prepared": "配置验证时先 verify，再审查 publish；过期重新 prepare",
         "publishing": "recover 核查回填现场", "published": "停止全部服务后 release --workers-stopped",
@@ -1164,6 +1207,8 @@ def parser():
         if name == "recover":
             command.add_argument("--reviewed-tree")
             command.add_argument("--expected-launch", help="核查并停止全部子进程后，确认 doctor 给出的 launch.id")
+        if name == "release":
+            command.add_argument("--park-creation", action="store_true", help="仅用于暂停中断的创建并释放占用；保留目录和登记")
         if name in {"reopen", "release", "resume", "recover", "verify"}:
             command.add_argument("--workers-stopped", action="store_true")
         if name == "bundle":

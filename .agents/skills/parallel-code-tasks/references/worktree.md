@@ -60,6 +60,20 @@ python $parallelScript --repo . guard --task $task.id --token $task.token
 
 guard 要求真正命令 cwd 在该 worktree 内，且任务处于 working。重启同任务先 status，按实际状态接续；已暂停任务先 resume --workers-stopped，再重新获取 bundle。产品不能读取 skill 时使用 agent-prompts.md 的通用任务提示词。
 
+## 用开发工具打开已登记目录
+
+`enter` 已经返回 `$task.path` 时，直接使用这个目录。以下按 2026-12-01 查阅的官方资料整理；产品功能与本地协议是否接通，要在实际会话里核对。
+
+| 工具 | 如何接续已登记任务 |
+|---|---|
+| [Codex](https://developers.openai.com/codex/environments/git-worktrees) | 将 `$task.path` 作为本地项目打开，选择 Local。Handoff 会同时移动聊天和代码；交付已登记任务时走 `prepare` / `publish`。若已由 Codex 创建 worktree，见下一节。 |
+| [Claude Code](https://code.claude.com/docs/en/worktrees) | 在 `$task.path` 启动 `claude`。`--worktree` 用于创建或打开 Claude 管理的 worktree，接续协议目录时不加。恢复旧会话后重新核对目录。 |
+| [OpenCode V2](https://opencode.ai/docs/cli) | CLI 可用 `opencode "$($task.path)"` 打开指定目录；当前会话若提供 `session.move`，也可移到该绝对路径，待切换生效再执行 `guard`。 |
+| [智谱 ZCode](https://zcode.z.ai/cn/docs/task-management) | 创建项目时选择实际设备，仅将 `$task.path` 添加为源文件夹，再在该项目新建任务。ZCode 支持多文件夹项目；避免同时加入原目录。 |
+| [Google Antigravity](https://antigravity.google/docs/getting-started/) | 桌面端 **Add Folder** 选择 `$task.path`；出现模式选择时选 **Local**。**New worktree** 会另建目录。CLI 则在 `$task.path` 启动 `agy`。 |
+
+打开后粘贴 `bundle --format text`，先按状态接续。`working` 时在该会话运行 `guard`，并核对编辑器显示的根目录。文本包会列出已登记的环境文件路径；开发服务使用任务环境，验证候选使用该候选自己的环境。不要把文件内容粘贴到聊天里。
+
 ## 接入 Codex 原生 worktree
 
 Codex 原生 worktree 默认使用 detached HEAD，也可能带入原项目未提交的修改。本协议接入外部目录时要求：同一 Git 仓库、无其他写入者、目录干净、有独立且未分配的分支、HEAD 等于登记的 source.head。先核对该原生目录的 status、branch 和 HEAD；已登记时核对协议 status 中的 source.head，首次登记尚无 source 时核对原项目 HEAD。首次登记使用原项目作为 --repo。[Codex worktree 官方说明](https://learn.chatgpt.com/docs/environments/git-worktrees)
@@ -100,11 +114,11 @@ launch 设置真实 cwd、校验并注入任务环境、记录程序名/PID/创�
 
 scope 可重复，使用具体仓库相对文件或目录，不支持 glob、..、Git 元数据。目录覆盖后代，改名检查旧新两端。确实负责整个项目才用 "."。同文件可在独立 worktree 开发，最终仍可能冲突；公共契约和紧密依赖先安排次序。
 
-resource 可重复：port:18081、port:auto、db:主机/库/schema、redis:主机/库/前缀、docker:上下文/项目名、path:C:/temp/task。使用同一命名规则；path 拒绝相同和嵌套路径。数据库名称相同但别名不同不会自动识别，须明确实际连接身份。自动端口仅探测当下可绑定，不持续占用，也不协调其他仓库。关键文件用 --exclusive 或配置 exclusive_paths 认领；普通 scope 可以重叠。
+resource 可重复：port:18081、port:auto、db:主机/库/schema、redis:主机/库/前缀、docker:上下文/项目名、path:C:/temp/task。使用同一命名规则；path 拒绝相同和嵌套路径。数据库名称相同但别名不同不会自动识别，须明确实际连接身份。显式端口和自动端口在登记时均探测本机可绑定状态，探测结束即关闭套接字。关键文件用 --exclusive 或配置 exclusive_paths 认领；普通 scope 可以重叠。
 
 enter 创建的基线是 source.head 的已提交内容加已知成功回填树，后者可仍在原目录暂存区。baseline_tree 记录实际起点，ready 差异以它为准，避免重复交付继承代码。源码未提交变化通过快照补丁进入新 worktree 暂存区；不自动生成提交。
 
-原目录有未知未提交内容时允许从最后已知基线隔离开发，但 prepare/publish 拒绝回填；这部分原内容不进入任务。干净的新提交，或用户提交/重新暂存后的完整已知成果可自动接受；不同于已知成果的未暂存改动不会覆盖。
+原目录的工作树与暂存树一致、没有额外未跟踪文件，且内容等于当前 HEAD 树或上次回填树时，协议接受该基线。即使 `git status` 因 `assume-unchanged` 隐藏了本地修改，协议也会比较实际快照。原目录有未知修改时，新任务从最后已知基线开发，prepare/publish 会拒绝回填并保留现场。接入已有 worktree 时也会核对实际文件与 HEAD。
 
 原目录切换分支、目录丢失、未解决 Git 操作、sparse checkout、submodule 均需先明确处理；脚本拒绝支持不充分的情况。Git 过滤器及 worktree hooks 仍按实际仓库配置执行。
 
@@ -160,6 +174,7 @@ verify 仅接受 prepared 候选，要求 reviewed-tree 与当前候选一致，
 - publishing/pending：执行 recover。已完整应用则完成登记，未应用则恢复 prepared；HEAD/树/索引有额外改动则拒绝，保留现场人工核查。不要盲目再 apply。
 - preparing：停止任务/候选写入后 recover --workers-stopped --reviewed-tree <任务tree>。发现真实未解决冲突，或已完整物化的树合并冲突时登记 conflict；其余场景保留旧候选，创建新候选重新验证及审查，不把未知部分应用宣称为成功。candidate.failure_kind 区分 merge-conflict 和 prepare-error，后者需先按 error 核查执行原因。
 - creating：停止写入后 recover --workers-stopped。仅恢复缺失的受管 worktree 或内容精确等于已提交/完整基线的目录，再复制白名单和配置环境；HEAD、索引或文件存在未知内容时拒绝，保留现场。不强制移除 worktree 注册，不直接重新 enter 同 ID。
+- 创建无法继续（包括旧版冻结了无效配置）：确认该任务全部进程已停止后，执行 `release --task <ID> --token <接续码> --park-creation --workers-stopped`。任务转为 `parked`，保留登记、目录和分支，释放资源与独占路径。修正项目配置后用**新任务 ID** 读取新配置；若原冻结配置仍可使用，可 `resume` 回到 `creating` 后再 `recover`。
 - 启动记录 starting/running/interrupted：先 doctor 核对 launch.id，实际停止全部相关进程。登记进程必须已退出，才能 recover --workers-stopped --expected-launch <launch.id>；未记录 PID 的启动窗口依赖执行者确认，不能证明程序自动发现或停止子进程。只结束登记，不释放资源。
 - 验证记录 running/interrupted：先确认验证程序、后代进程及开发服务已停止，再 recover --workers-stopped。登记 PID 仍存活或无法确认时拒绝；恢复只将验证标记为失败，随后重新 verify，不自动放行回填。verify 超时/Ctrl+C 仅停止直接子进程，后代进程由执行者核查。
 - 内核锁：进程退出自动释放，锁文件永久保留。残留 owner 只是诊断记录，下一次合法获取锁可替换它；不要删除锁文件制造第二个锁。
