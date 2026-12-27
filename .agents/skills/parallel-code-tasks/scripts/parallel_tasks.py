@@ -716,6 +716,16 @@ def resolve(args, directory, root, common):
     return {"task": task["id"], "candidate": candidate}
 
 
+def check_verification_source(directory, common, task, candidate, files):
+    with locked(directory):
+        state = read_state(directory)
+        check_claims(state, task, files)
+        _, safe = refresh_source(state, common, directory)
+        require(safe and not state["pending"], "原目录有未知修改或中断回填，先核查后再验证")
+        require(state["source"]["head"] == candidate["source_head"]
+                and state["source"]["tree"] == candidate["source_tree"], "候选基线已过期，请重新 prepare")
+
+
 def verify(args, directory, root, common):
     """全程持任务锁，运行验证不持共享锁；结果绑定候选内容与受管环境。"""
     task = load_task(args, directory)
@@ -731,13 +741,7 @@ def verify(args, directory, root, common):
         if process.get("status") in {"starting", "running", "interrupted"}:
             require(not process.get("pid") or owner_state(process) == "missing",
                     "登记进程仍存在或无法确认已退出，不能复用任务资源验证")
-    with locked(directory):
-        state = read_state(directory)
-        check_claims(state, task, files)
-        _, safe = refresh_source(state, common, directory)
-        require(safe and not state["pending"], "原目录有未知修改或中断回填，先核查后再验证")
-        require(state["source"]["head"] == candidate["source_head"]
-                and state["source"]["tree"] == candidate["source_tree"], "候选基线已过期，请重新 prepare")
+    check_verification_source(directory, common, task, candidate, files)
     if not candidate.get("environment_path"):
         # 旧协议候选没有环境元数据，首次显式验证时补齐。
         validation.provision_candidate(task, candidate, git)
@@ -746,14 +750,19 @@ def verify(args, directory, root, common):
     record = validation.new_record(tree, fingerprint, now())
     candidate["verification"] = record
     save_task(directory, task)
+
+    def check_step():
+        # 每条命令结束时检查，避免后续命令悄悄还原被改写的输入。
+        _, _, actual_tree, _ = staged_candidate(task, common, directory)
+        actual_fingerprint, _ = validation.candidate_inputs(task, candidate, actual_tree, git)
+        require(actual_tree == tree and actual_fingerprint == fingerprint,
+                "验证期间代码或受管环境改变，结果无效；核查后重新验证")
+
     try:
-        exit_code = validation.run_commands(task, candidate, record, env, lambda: save_task(directory, task))
+        exit_code = validation.run_commands(task, candidate, record, env, lambda: save_task(directory, task), check_step)
         if exit_code == 0:
             frozen(task, common, directory)
-            _, _, actual_tree, _ = staged_candidate(task, common, directory)
-            actual_fingerprint, _ = validation.candidate_inputs(task, candidate, actual_tree, git)
-            require(actual_tree == tree and actual_fingerprint == fingerprint,
-                    "验证期间代码或受管环境改变，结果无效；核查后重新验证")
+            check_verification_source(directory, common, task, candidate, files)
         record.update(status="passed" if exit_code == 0 else "failed", exit_code=exit_code, ended=now())
     except KeyboardInterrupt:
         record.update(status="interrupted", exit_code=1, ended=now())

@@ -7,7 +7,7 @@ import socket
 import subprocess
 import uuid
 
-from parallel_support import DEFAULT_CONFIG, DEFAULT_VERIFICATION, atomic_json, digest, process_identity, require, safe_path, task_environment
+from parallel_support import DEFAULT_CONFIG, DEFAULT_VERIFICATION, WorkflowError, atomic_json, digest, process_identity, require, safe_path, task_environment
 
 
 def verification_config(task):
@@ -71,7 +71,7 @@ def candidate_inputs(task, candidate, tree, git):
     return fingerprint, env
 
 
-def run_commands(task, candidate, record, env, save):
+def run_commands(task, candidate, record, env, save, check_step):
     """逐条执行；日志在候选源码外，超时/中断只终止本次直接子进程。"""
     config = verification_config(task)
     log_directory = Path(task["workspace"]) / ("candidate-" + candidate["id"]) / "verification" / record["id"]
@@ -110,6 +110,11 @@ def run_commands(task, candidate, record, env, save):
                 raise
         if step["exit_code"] != 0:
             return step["exit_code"]
+        try:
+            check_step()
+        except (ValueError, OSError, WorkflowError):
+            step["failure_kind"] = "input-check"
+            raise
         save()
     return 0
 

@@ -126,7 +126,7 @@ python $parallelScript --repo $projectPath verify --task $task.id --token $task.
 if ($LASTEXITCODE -ne 0) { throw '候选验证失败，查看返回记录中的日志路径' }
 ~~~
 
-`$candidate` 来自 prepare 的结果；冲突须先 resolve。verify 顺序执行配置命令，记录真实退出码和日志，成功结果绑定候选 tree、受管环境和白名单文件内容。配置了命令时 publish 要求有效的成功记录；未配置的项目继续人工验证。配置在 enter 时冻结，新增配置仅作用于新任务。详情见 [项目配置](.agents/skills/parallel-code-tasks/references/configuration.md) 与 [操作说明](.agents/skills/parallel-code-tasks/references/worktree.md)。
+`$candidate` 来自 prepare 的结果；冲突须先 resolve。verify 顺序执行配置命令，记录真实退出码和日志。每步成功后复查候选代码与受管输入，异常时停止后续命令。全部通过后再核对共享基线，成功结果绑定候选 tree、受管环境和白名单文件内容。配置了命令时 publish 要求有效的成功记录；未配置的项目继续人工验证。配置在 enter 时冻结，新增配置仅作用于新任务。详情见 [项目配置](.agents/skills/parallel-code-tasks/references/configuration.md) 与 [操作说明](.agents/skills/parallel-code-tasks/references/worktree.md)。
 
 ## 六项增强
 
